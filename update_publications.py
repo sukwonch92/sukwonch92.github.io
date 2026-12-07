@@ -1,0 +1,89 @@
+import re, datetime, html, unicodedata
+from pathlib import Path
+import requests
+from bs4 import BeautifulSoup
+from urllib.parse import quote
+
+P=Path('index.html')
+source=P.read_text(encoding='utf-8')
+match=re.search(r'<section id="publications">.*?</section>',source,re.S)
+if not match: raise RuntimeError('Publication section missing')
+soup=BeautifulSoup(match.group(),'html.parser')
+section=soup.section
+session=requests.Session()
+session.headers['User-Agent']='SukwonChoiWebsite/1.0 (mailto:sukwonchoi@unomaha.edu)'
+def norm(s): return ''.join(c for c in unicodedata.normalize('NFKC',s).casefold() if c.isalnum())
+def get(url,**params):
+ r=session.get(url,params=params,timeout=30); r.raise_for_status(); return r
+
+def title(w): return (w.get('title') or [''])[0]
+def own(a): return norm(a.get('family',''))=='choi' and norm(a.get('given','')) in ('sukwon','s')
+def lookup(t):
+ items=get('https://api.crossref.org/works', **{'query.bibliographic':t,'rows':5,'mailto':'sukwonchoi@unomaha.edu'}).json()['message']['items']
+ candidates=[w for w in items if norm(title(w))==norm(t) and any(own(a) for a in w.get('author',[])) and w.get('type') in ('journal-article','proceedings-article')]
+ return candidates[0] if len(candidates)==1 else None
+
+def year(w):
+ for k in ('published-print','published','published-online','issued'):
+  if w.get(k,{}).get('date-parts'): return str(w[k]['date-parts'][0][0])
+ return ''
+def details(w):
+ v=w.get('volume',''); i=w.get('issue',''); p=w.get('page') or w.get('article-number','')
+ return ', '.join(x for x in (str(v)+(f'({i})' if i else ''),str(p)) if x)
+def update(entry,w):
+ body=entry.find('div'); strong=body.find('strong'); em=body.find('em'); y=entry.select_one('.year')
+ if not all((strong,em,y)): return
+ if not strong.find('a') and w.get('DOI'):
+  a=soup.new_tag('a',href='https://doi.org/'+w['DOI'],target='_blank',rel='noopener'); a.string=strong.get_text(); strong.clear(); strong.append(a)
+ if year(w): y.string=year(w)
+ old=body.select_one('.crossref-details'); d=details(w)
+ if d:
+  if not old:
+   old=soup.new_tag('span',attrs={'class':'crossref-details'}); em.insert_after(old)
+  old.string=', '+d
+
+def authors(w):
+ out=[]
+ for a in w.get('author',[]):
+  family=a.get('family',''); given=a.get('given',''); initials=' '.join(x[0].upper()+'.' for x in re.findall(r'[^\W\d_]+',given) if x)
+  name=html.escape(family+(', '+initials if initials else ''))
+  if own(a): name='<u style="text-underline-offset: 3px; text-decoration-thickness: 1px;"><strong style="font-weight:700">Choi, S.</strong></u>'
+  out.append(name)
+ return ', '.join(out[:-1])+(', &amp; ' if len(out)>2 else ' &amp; ' if len(out)==2 else '')+out[-1] if out else ''
+
+before=str(section)
+known=set(); dois=set()
+for e in section.select('.entry'):
+ t=e.find('strong').get_text(); known.add(norm(t)); a=e.find('a',href=True)
+ try:
+  w=None
+  if a and 'doi.org/' in a['href']:
+   doi=a['href'].split('doi.org/',1)[1]; dois.add(doi.lower()); w=get('https://api.crossref.org/works/'+quote(doi,safe='/')).json()['message']
+  else: w=lookup(t)
+  if w and norm(title(w))==norm(t) and any(own(a) for a in w.get('author',[])):
+   update(e,w); dois.add(w['DOI'].lower())
+ except (requests.RequestException,ValueError,KeyError) as ex: print('Existing record skipped:',t,ex)
+try:
+ for start in range(0,1000,100):
+  page=BeautifulSoup(get('https://scholar.google.com/citations',user='y6YQ1ekAAAAJ',hl='en',cstart=start,pagesize=100).text,'html.parser')
+  rows=page.select('.gsc_a_at')
+  if not rows:
+   print('Scholar unavailable or no more records; preserving existing list'); break
+  for row in rows:
+   t=row.get_text(strip=True)
+   if norm(t) in known: continue
+   try: w=lookup(t)
+   except (requests.RequestException,ValueError,KeyError) as ex: print('Lookup skipped:',ex); continue
+   if not w or w['DOI'].lower() in dois or not year(w) or not w.get('container-title'): continue
+   venue=html.escape(w['container-title'][0]); doi=html.escape(w['DOI'],quote=True)
+   fragment=BeautifulSoup(f'<div class="entry"><span class="year">{year(w)}</span><div><strong><a href="https://doi.org/{doi}" target="_blank" rel="noopener">{html.escape(title(w))}</a></strong><br/>{authors(w)}<br/><em>{venue}</em></div></div>','html.parser').div
+   heading=next(h for h in section.find_all('h3') if ('Journal' if w['type']=='journal-article' else 'Conference') in h.get_text())
+   heading.insert_after(fragment); update(fragment,w); known.add(norm(t)); dois.add(w['DOI'].lower())
+  if len(rows)<100: break
+except (requests.RequestException,ValueError,KeyError) as ex: print('Scholar unavailable:',ex)
+if str(section)!=before:
+ result=source[:match.start()]+str(section)+source[match.end():]
+ result=re.sub(r'Last Updated: [A-Za-z]+ \d{4}', 'Last Updated: '+datetime.date.today().strftime('%B %Y'),result,count=1)
+ P.write_text(result,encoding='utf-8')
+ print('Updated publications')
+else: print('No changes')
