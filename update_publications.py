@@ -1,4 +1,4 @@
-import re, datetime, html, unicodedata
+import re, datetime, html, unicodedata, os
 from pathlib import Path
 import requests
 from bs4 import BeautifulSoup
@@ -64,13 +64,19 @@ for e in section.select('.entry'):
    update(e,w); dois.add(w['DOI'].lower())
  except (requests.RequestException,ValueError,KeyError) as ex: print('Existing record skipped:',t,ex)
 try:
+ key=os.environ.get('SERPAPI_KEY')
+ if not key: raise ValueError('SERPAPI_KEY is missing')
  for start in range(0,1000,100):
-  page=BeautifulSoup(get('https://scholar.google.com/citations',user='y6YQ1ekAAAAJ',hl='en',cstart=start,pagesize=100).text,'html.parser')
-  rows=page.select('.gsc_a_at')
-  if not rows:
-   print('Scholar unavailable or no more records; preserving existing list'); break
+  response=session.get('https://serpapi.com/search.json',params={'engine':'google_scholar_author','author_id':'y6YQ1ekAAAAJ','hl':'en','start':start,'num':100,'api_key':key},timeout=30)
+  if response.status_code != 200: raise ValueError(f'SerpAPI HTTP {response.status_code}')
+  data=response.json()
+  if data.get('error'): raise ValueError('SerpAPI returned an error')
+  rows=data.get('articles',[])
+  print(f'SerpAPI returned {len(rows)} articles at offset {start}')
+  if not rows: break
   for row in rows:
-   t=row.get_text(strip=True)
+   t=row.get('title','')
+   if not t: continue
    if norm(t) in known: continue
    try: w=lookup(t)
    except (requests.RequestException,ValueError,KeyError) as ex: print('Lookup skipped:',ex); continue
@@ -80,7 +86,7 @@ try:
    heading=next(h for h in section.find_all('h3') if ('Journal' if w['type']=='journal-article' else 'Conference') in h.get_text())
    heading.insert_after(fragment); update(fragment,w); known.add(norm(t)); dois.add(w['DOI'].lower())
   if len(rows)<100: break
-except (requests.RequestException,ValueError,KeyError) as ex: print('Scholar unavailable:',ex)
+except (requests.RequestException,ValueError,KeyError) as ex: print('Scholar unavailable:',type(ex).__name__)
 if str(section)!=before:
  result=source[:match.start()]+str(section)+source[match.end():]
  result=re.sub(r'Last Updated: [A-Za-z]+ \d{4}', 'Last Updated: '+datetime.date.today().strftime('%B %Y'),result,count=1)
