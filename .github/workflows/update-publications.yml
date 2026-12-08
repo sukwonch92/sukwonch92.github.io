@@ -1,8 +1,9 @@
+
 name: Update Publications
 
 on:
   schedule:
-    - cron: '0 12 * * *'
+    - cron: '17 12 * * *'
   workflow_dispatch:
 
 permissions:
