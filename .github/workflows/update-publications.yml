@@ -3,7 +3,7 @@ name: Update Publications
 
 on:
   schedule:
-    - cron: '17 19 * * *'
+    - cron: '17 6 * * *'
       timezone: 'America/Chicago'
   workflow_dispatch:
 
