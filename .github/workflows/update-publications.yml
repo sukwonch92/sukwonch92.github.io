@@ -6,6 +6,13 @@ on:
     - cron: '17 6 * * *'
       timezone: 'America/Chicago'
   workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'index.html'
+      - 'update_publications.py'
+      - '.github/workflows/update-publications.yml'
 
 permissions:
   contents: write
